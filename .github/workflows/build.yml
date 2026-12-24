@@ -1,0 +1,152 @@
+name: APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: files
+        run: |
+          mkdir -p src/main/java/ua/smena
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'smena'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'ua.smena'
+            compileSdk 34
+            defaultConfig { applicationId 'ua.smena'; minSdk 26; targetSdk 33; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <application android:label="Дорога домой">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Main$Overlay"/>
+            </application>
+          </manifest>
+          EOF
+          cat > src/main/java/ua/smena/Main.java <<'EOF'
+          package ua.smena;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.view.*;
+          import android.widget.*;
+
+          public class Main extends Activity {
+            protected void onResume() {
+              super.onResume();
+              if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Разрешите показ поверх других приложений", Toast.LENGTH_LONG).show();
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                return;
+              }
+              if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              startForegroundService(new Intent(this, Overlay.class));
+              finish();
+            }
+
+            public static class Overlay extends Service {
+              WindowManager wm; WindowManager.LayoutParams lp; LinearLayout box, panel;
+              TextView title, info; ProgressBar bar; SharedPreferences p; int sum = 0;
+
+              public IBinder onBind(Intent i) { return null; }
+
+              public void onCreate() {
+                super.onCreate();
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                nm.createNotificationChannel(new NotificationChannel("a", "Смена", NotificationManager.IMPORTANCE_LOW));
+                startForeground(1, new Notification.Builder(this, "a").setContentTitle("Смена идёт")
+                  .setSmallIcon(android.R.drawable.ic_menu_compass).build());
+                p = getSharedPreferences("s", 0);
+                wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                box = col(); box.setBackgroundColor(0x99000000); box.setPadding(20, 12, 20, 12);
+                title = text(20); bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                box.addView(title); box.addView(bar, new LinearLayout.LayoutParams(320, -2));
+                panel = col(); panel.setVisibility(View.GONE); box.addView(panel, new LinearLayout.LayoutParams((int) (280 * getResources().getDisplayMetrics().density), -2));
+                info = text(15); panel.addView(info);
+                LinearLayout r = row();
+                for (int v : new int[]{10, 20, 50}) add(r, "+" + v, () -> sum += v);
+                r = row();
+                for (int v : new int[]{60, 80, 100, 150}) add(r, "+" + v, () -> sum += v);
+                r = row(); add(r, "Glovo", () -> put(true, 1)); add(r, "Bolt", () -> put(true, 1));
+                r = row(); add(r, "Чаевые", () -> put(false, 1)); add(r, "Расход", () -> put(false, -1));
+                r = row(); add(r, "Стереть", () -> sum = 0);
+                add(r, "Отмена", () -> { change(-p.getFloat("last", 0)); p.edit().putFloat("last", 0).apply(); });
+                r = row(); add(r, "Цель 1000/1500", () -> p.edit().putInt("goal", goal() == 1000 ? 1500 : 1000).apply());
+                r = row(); add(r, "Вычет −", () -> cut(-1)); add(r, "Вычет +", () -> cut(1));
+                r = row(); add(r, "Свернуть", () -> panel.setVisibility(View.GONE)); add(r, "Закрыть", () -> stopSelf());
+                lp = new WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.LEFT; lp.x = 20; lp.y = 200;
+                title.setOnTouchListener(new View.OnTouchListener() {
+                  float x, y; int sx, sy; boolean moved;
+                  public boolean onTouch(View v, MotionEvent e) {
+                    if (e.getAction() == MotionEvent.ACTION_DOWN) { x = e.getRawX(); y = e.getRawY(); sx = lp.x; sy = lp.y; moved = false; }
+                    float dx = e.getRawX() - x, dy = e.getRawY() - y;
+                    if (Math.abs(dx) + Math.abs(dy) > 20) moved = true;
+                    if (moved) { lp.x = sx + (int) dx; lp.y = sy + (int) dy; wm.updateViewLayout(box, lp); }
+                    if (e.getAction() == MotionEvent.ACTION_UP && !moved)
+                      panel.setVisibility(panel.getVisibility() == View.GONE ? View.VISIBLE : View.GONE);
+                    draw();
+                    return true;
+                  }
+                });
+                wm.addView(box, lp);
+                draw();
+              }
+
+              int goal() { return p.getInt("goal", 1000); }
+              void cut(int d) { p.edit().putInt("cut", Math.max(0, Math.min(90, p.getInt("cut", 23) + d))).apply(); }
+              long day() { long t = System.currentTimeMillis(); return (t + java.util.TimeZone.getDefault().getOffset(t) - 14400000L) / 86400000L; }
+              float net() { return p.getLong("day", 0) == day() ? p.getFloat("net", 0) : 0; }
+              void change(float d) {
+                if (p.getLong("day", 0) != day()) p.edit().putFloat("last", 0).apply();
+                float n = net() + d;
+                p.edit().putLong("day", day()).putFloat("net", n).apply();
+              }
+              void put(boolean order, int sign) {
+                if (sum == 0) return;
+                float d = sign * (order ? sum * (100 - p.getInt("cut", 23)) / 100f : sum);
+                change(d); p.edit().putFloat("last", d).apply(); sum = 0; panel.setVisibility(View.GONE);
+              }
+              void draw() {
+                int n = Math.round(net()), g = goal();
+                title.setText("🏠 " + n + " / " + g);
+                bar.setMax(g); bar.setProgress(Math.max(0, n));
+                String say = n >= g ? "План сделан!" : n >= g * 3 / 4 ? "Финишная прямая" : n >= g / 2 ? "Половина позади" : "Поехали!";
+                info.setText(say + "\nСумма: " + sum + "   Вычет: " + p.getInt("cut", 23) + "%");
+              }
+              LinearLayout col() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+              LinearLayout row() { LinearLayout l = new LinearLayout(this); panel.addView(l); return l; }
+              TextView text(int s) { TextView t = new TextView(this); t.setTextSize(s); t.setTextColor(Color.WHITE); return t; }
+              void add(LinearLayout r, String s, Runnable a) {
+                Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setMinWidth(0); b.setMinimumWidth(0);
+                b.setOnClickListener(v -> { a.run(); draw(); });
+                r.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+              }
+              public void onDestroy() { wm.removeView(box); super.onDestroy(); }
+            }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: doroga-domoy, path: build/outputs/apk/debug/*.apk}
