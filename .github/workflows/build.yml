@@ -1,13 +1,26 @@
 name: APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
+      - name: key
+        run: |
+          if [ ! -f key.jks ]; then
+            keytool -genkeypair -keystore key.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname CN=smena
+            git config user.name bot
+            git config user.email bot@users.noreply.github.com
+            git add key.jks
+            git commit -m key
+            git push
+          fi
       - name: files
         run: |
           mkdir -p src/main/java/ua/smena
@@ -21,7 +34,8 @@ jobs:
           android {
             namespace 'ua.smena'
             compileSdk 34
-            defaultConfig { applicationId 'ua.smena'; minSdk 26; targetSdk 33; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'ua.smena'; minSdk 26; targetSdk 33; versionCode 2; versionName '2.0' }
+            signingConfigs { debug { storeFile file('key.jks'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
           }
           EOF
           cat > src/main/AndroidManifest.xml <<'EOF'
@@ -42,9 +56,11 @@ jobs:
           EOF
           cat > src/main/java/ua/smena/Main.java <<'EOF'
           package ua.smena;
+          import android.animation.ValueAnimator;
           import android.app.*;
           import android.content.*;
           import android.graphics.*;
+          import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.*;
           import android.provider.Settings;
@@ -55,7 +71,6 @@ jobs:
             protected void onResume() {
               super.onResume();
               if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "Разрешите показ поверх других приложений", Toast.LENGTH_LONG).show();
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
                 return;
               }
@@ -66,82 +81,159 @@ jobs:
 
             public static class Overlay extends Service {
               WindowManager wm; WindowManager.LayoutParams lp; LinearLayout box, panel;
-              TextView title, info; ProgressBar bar; SharedPreferences p; int sum = 0;
+              TextView title, say, field, stats; View road; SharedPreferences p;
+              String in = "", armed = ""; float shown = 0; int oldY = 200;
 
               public IBinder onBind(Intent i) { return null; }
 
               public void onCreate() {
                 super.onCreate();
-                NotificationManager nm = getSystemService(NotificationManager.class);
-                nm.createNotificationChannel(new NotificationChannel("a", "Смена", NotificationManager.IMPORTANCE_LOW));
-                startForeground(1, new Notification.Builder(this, "a").setContentTitle("Смена идёт")
+                getSystemService(NotificationManager.class).createNotificationChannel(
+                  new NotificationChannel("a", "Зміна", NotificationManager.IMPORTANCE_LOW));
+                startForeground(1, new Notification.Builder(this, "a").setContentTitle("Зміна триває")
                   .setSmallIcon(android.R.drawable.ic_menu_compass).build());
                 p = getSharedPreferences("s", 0);
                 wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                box = col(); box.setBackgroundColor(0x99000000); box.setPadding(20, 12, 20, 12);
-                title = text(20); bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-                box.addView(title); box.addView(bar, new LinearLayout.LayoutParams(320, -2));
-                panel = col(); panel.setVisibility(View.GONE); box.addView(panel, new LinearLayout.LayoutParams((int) (280 * getResources().getDisplayMetrics().density), -2));
-                info = text(15); panel.addView(info);
+                box = col(); box.setBackground(shape(0xE6141B2D)); box.setPadding(dp(10), dp(6), dp(10), dp(8));
+                LinearLayout head = col(); box.addView(head);
+                title = text(22, Color.WHITE); title.setSingleLine(true); head.addView(title);
+                road = new View(this) {
+                  protected void onDraw(Canvas c) {
+                    Paint q = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    float w = getWidth(), h = getHeight(), end = w - dp(30), part = Math.max(0, Math.min(1, shown / goal()));
+                    float top = h / 2 - dp(9), bot = h / 2 + dp(9), x = part * end;
+                    q.setColor(0xFF3A4560); c.drawRoundRect(0, top, end, bot, dp(9), dp(9), q);
+                    if (x > 0) {
+                      q.setShader(new LinearGradient(0, 0, end, 0, new int[]{0xFFFF5A36, 0xFFFFC31F, 0xFF35D07F}, null, Shader.TileMode.CLAMP));
+                      c.drawRoundRect(0, top, x, bot, dp(9), dp(9), q); q.setShader(null);
+                    }
+                    for (int m = 250; m < goal(); m += 250) {
+                      q.setColor(shown >= m ? Color.WHITE : 0xFF8590AA); c.drawCircle(end * m / goal(), h / 2, dp(3), q);
+                    }
+                    q.setColor(Color.WHITE); q.setTextSize(dp(22));
+                    c.drawText("🏠", end + dp(3), h / 2 + dp(8), q);
+                    float s = Math.max(0, x - dp(24));
+                    c.save(); c.scale(-1, 1, s + dp(14), 0); c.drawText("🛵", s, h / 2 + dp(6), q); c.restore();
+                  }
+                };
+                head.addView(road, new LinearLayout.LayoutParams(-1, dp(36)));
+                say = text(14, 0xFFFFC31F); say.setSingleLine(true); head.addView(say);
+                panel = col(); panel.setVisibility(View.GONE); box.addView(panel);
+                stats = text(14, 0xFFB8C2DA); panel.addView(stats);
+                field = text(30, Color.WHITE); field.setGravity(Gravity.CENTER); field.setBackground(shape(0xFF2A3450));
+                panel.addView(field, new LinearLayout.LayoutParams(-1, dp(48)));
                 LinearLayout r = row();
-                for (int v : new int[]{10, 20, 50}) add(r, "+" + v, () -> sum += v);
+                for (int v : new int[]{20, 50, 80, 100, 150}) add(r, "+" + v, 0xFF33406A, 40, () -> in = String.valueOf(num() + v));
+                for (String line : new String[]{"123", "456", "789"}) {
+                  r = row();
+                  for (char ch : line.toCharArray()) add(r, "" + ch, 0xFF252E48, 40, () -> digit("" + ch));
+                }
                 r = row();
-                for (int v : new int[]{60, 80, 100, 150}) add(r, "+" + v, () -> sum += v);
-                r = row(); add(r, "Glovo", () -> put(true, 1)); add(r, "Bolt", () -> put(true, 1));
-                r = row(); add(r, "Чаевые", () -> put(false, 1)); add(r, "Расход", () -> put(false, -1));
-                r = row(); add(r, "Стереть", () -> sum = 0);
-                add(r, "Отмена", () -> { change(-p.getFloat("last", 0)); p.edit().putFloat("last", 0).apply(); });
-                r = row(); add(r, "Цель 1000/1500", () -> p.edit().putInt("goal", goal() == 1000 ? 1500 : 1000).apply());
-                r = row(); add(r, "Вычет −", () -> cut(-1)); add(r, "Вычет +", () -> cut(1));
-                r = row(); add(r, "Свернуть", () -> panel.setVisibility(View.GONE)); add(r, "Закрыть", () -> stopSelf());
-                lp = new WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                add(r, "C", 0xFF4A3550, 40, () -> in = "");
+                add(r, "0", 0xFF252E48, 40, () -> digit("0"));
+                add(r, "⌫", 0xFF4A3550, 40, () -> { if (!in.isEmpty()) in = in.substring(0, in.length() - 1); });
+                r = row();
+                add(r, "+ Glovo", 0xFFC98A00, 50, () -> put(true, 1));
+                add(r, "+ Bolt", 0xFF1F9D61, 50, () -> put(true, 1));
+                r = row();
+                add(r, "+ Чайові", 0xFF2F6FD6, 44, () -> put(false, 1));
+                add(r, "− Витрата", 0xFFB5443B, 44, () -> put(false, -1));
+                r = row();
+                add(r, "↶ Відмінити", 0xFF5A647F, 40, () -> undo());
+                add(r, "Обнулити день", 0xFF7A2E2E, 40, () -> confirm("day"));
+                r = row();
+                add(r, "Ціль", 0xFF33406A, 36, () -> p.edit().putInt("goal", goal() == 1000 ? 1500 : 1000).apply());
+                add(r, "% −", 0xFF33406A, 36, () -> cut(-1));
+                add(r, "% +", 0xFF33406A, 36, () -> cut(1));
+                r = row();
+                add(r, "Стерти все", 0xFF4A2A2A, 36, () -> confirm("all"));
+                add(r, "Згорнути", 0xFF33406A, 36, () -> toggle());
+                add(r, "Закрити", 0xFF33406A, 36, () -> stopSelf());
+                lp = new WindowManager.LayoutParams(dp(230), -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                   WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-                lp.gravity = Gravity.TOP | Gravity.LEFT; lp.x = 20; lp.y = 200;
-                title.setOnTouchListener(new View.OnTouchListener() {
+                lp.gravity = Gravity.TOP | Gravity.LEFT; lp.x = 20; lp.y = oldY;
+                head.setOnTouchListener(new View.OnTouchListener() {
                   float x, y; int sx, sy; boolean moved;
                   public boolean onTouch(View v, MotionEvent e) {
                     if (e.getAction() == MotionEvent.ACTION_DOWN) { x = e.getRawX(); y = e.getRawY(); sx = lp.x; sy = lp.y; moved = false; }
                     float dx = e.getRawX() - x, dy = e.getRawY() - y;
                     if (Math.abs(dx) + Math.abs(dy) > 20) moved = true;
                     if (moved) { lp.x = sx + (int) dx; lp.y = sy + (int) dy; wm.updateViewLayout(box, lp); }
-                    if (e.getAction() == MotionEvent.ACTION_UP && !moved)
-                      panel.setVisibility(panel.getVisibility() == View.GONE ? View.VISIBLE : View.GONE);
-                    draw();
+                    if (e.getAction() == MotionEvent.ACTION_UP && !moved) toggle();
                     return true;
                   }
                 });
+                shown = net();
                 wm.addView(box, lp);
-                draw();
+                refresh();
               }
 
+              void toggle() {
+                boolean open = panel.getVisibility() == View.GONE;
+                panel.setVisibility(open ? View.VISIBLE : View.GONE);
+                if (open) { oldY = lp.y; lp.y = 0; } else lp.y = oldY;
+                lp.width = dp(open ? 300 : 230); armed = "";
+                wm.updateViewLayout(box, lp); refresh();
+              }
               int goal() { return p.getInt("goal", 1000); }
+              int num() { return in.isEmpty() ? 0 : Integer.parseInt(in); }
+              void digit(String d) { if (in.length() < 5) in += d; }
               void cut(int d) { p.edit().putInt("cut", Math.max(0, Math.min(90, p.getInt("cut", 23) + d))).apply(); }
               long day() { long t = System.currentTimeMillis(); return (t + java.util.TimeZone.getDefault().getOffset(t) - 14400000L) / 86400000L; }
-              float net() { return p.getLong("day", 0) == day() ? p.getFloat("net", 0) : 0; }
-              void change(float d) {
-                if (p.getLong("day", 0) != day()) p.edit().putFloat("last", 0).apply();
-                float n = net() + d;
-                p.edit().putLong("day", day()).putFloat("net", n).apply();
+              boolean today() { return p.getLong("day", 0) == day(); }
+              float net() { return today() ? p.getFloat("net", 0) : 0; }
+              String hist() { return today() ? p.getString("hist", "") : ""; }
+              void save(float n, String h, float diff) {
+                float total = p.getFloat("total", net()) + diff;
+                p.edit().putLong("day", day()).putFloat("net", n).putString("hist", h).putFloat("total", total).apply();
               }
               void put(boolean order, int sign) {
-                if (sum == 0) return;
-                float d = sign * (order ? sum * (100 - p.getInt("cut", 23)) / 100f : sum);
-                change(d); p.edit().putFloat("last", d).apply(); sum = 0; panel.setVisibility(View.GONE);
+                if (num() == 0) return;
+                float d = sign * (order ? num() * (100 - p.getInt("cut", 23)) / 100f : num());
+                save(net() + d, hist() + d + ";", d); in = ""; toggle();
               }
-              void draw() {
+              void undo() {
+                String h = hist();
+                if (h.isEmpty()) return;
+                int i = h.lastIndexOf(';', h.length() - 2) + 1;
+                float d = Float.parseFloat(h.substring(i, h.length() - 1));
+                save(net() - d, h.substring(0, i), -d);
+              }
+              void confirm(String what) {
+                if (!armed.equals(what)) { armed = what; return; }
+                armed = "";
+                if (what.equals("day")) save(0, "", -net());
+                else p.edit().putFloat("net", 0).putString("hist", "").putFloat("total", 0).apply();
+              }
+              void refresh() {
                 int n = Math.round(net()), g = goal();
-                title.setText("🏠 " + n + " / " + g);
-                bar.setMax(g); bar.setProgress(Math.max(0, n));
-                String say = n >= g ? "План сделан!" : n >= g * 3 / 4 ? "Финишная прямая" : n >= g / 2 ? "Половина позади" : "Поехали!";
-                info.setText(say + "\nСумма: " + sum + "   Вычет: " + p.getInt("cut", 23) + "%");
+                title.setText("⭐" + Math.max(0, n / 250) + "   " + n + " / " + g + " ₴");
+                String[] s = n >= g ? new String[]{"🏆 Перемога! Можна додому", "🔥 Ти машина! План є"}
+                  : n >= g * 3 / 4 ? new String[]{"🏁 Фінішна пряма!", "Дім уже близько!"}
+                  : n >= g / 2 ? new String[]{"💪 Половина позаду!", "Тримай ритм!"}
+                  : n > 0 ? new String[]{"🚀 Розігнався!", "Кожне замовлення ближче до дому"}
+                  : new String[]{"Перше замовлення найважливіше", "Поїхали!"};
+                say.setText(s[hist().length() % s.length]);
+                stats.setText("Залишилось: " + Math.max(0, g - n) + " ₴   Вирахування: " + p.getInt("cut", 23) + "%\n💰 За всі дні: " + Math.round(p.getFloat("total", net())) + " ₴");
+                field.setText(!armed.isEmpty() ? "Натисни ще раз ⚠" : in.isEmpty() ? "Сума ₴" : in + " ₴");
+                ValueAnimator a = ValueAnimator.ofFloat(shown, net()); a.setDuration(700);
+                a.addUpdateListener(v -> { shown = (Float) v.getAnimatedValue(); road.invalidate(); });
+                a.start();
               }
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+              GradientDrawable shape(int color) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(12)); return d; }
               LinearLayout col() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
               LinearLayout row() { LinearLayout l = new LinearLayout(this); panel.addView(l); return l; }
-              TextView text(int s) { TextView t = new TextView(this); t.setTextSize(s); t.setTextColor(Color.WHITE); return t; }
-              void add(LinearLayout r, String s, Runnable a) {
-                Button b = new Button(this); b.setText(s); b.setAllCaps(false); b.setMinWidth(0); b.setMinimumWidth(0);
-                b.setOnClickListener(v -> { a.run(); draw(); });
-                r.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+              TextView text(int s, int color) { TextView t = new TextView(this); t.setTextSize(s); t.setTextColor(color); t.setTypeface(Typeface.DEFAULT_BOLD); return t; }
+              void add(LinearLayout r, String label, int color, int h, Runnable a) {
+                TextView b = text(15, Color.WHITE); b.setText(label); b.setGravity(Gravity.CENTER); b.setBackground(shape(color));
+                b.setOnClickListener(v -> {
+                  v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                  if (!label.startsWith("Обнулити") && !label.startsWith("Стерти")) armed = "";
+                  a.run(); refresh();
+                });
+                LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(0, dp(h), 1); q.setMargins(dp(2), dp(2), dp(2), dp(2));
+                r.addView(b, q);
               }
               public void onDestroy() { wm.removeView(box); super.onDestroy(); }
             }
