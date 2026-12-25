@@ -338,4 +338,20 @@ jobs:
               }
               LinearLayout row() { LinearLayout l = new LinearLayout(this); panel.addView(l); return l; }
               void add(LinearLayout r, String s, int color, int h, Runnable a) {
-                
+                TextView b = Ui.text(this, 13, Color.WHITE); b.setText(s); b.setGravity(Gravity.CENTER); b.setBackground(Ui.shape(this, color));
+                b.setOnClickListener(v -> {
+                  v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                  prev = armed; armed = ""; a.run(); refresh();
+                });
+                LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(0, Ui.dp(this, h), 1); q.setMargins(2, 2, 2, 2);
+                r.addView(b, q);
+              }
+              public void onDestroy() {
+                d.p.unregisterOnSharedPreferenceChangeListener(watch); wm.removeView(box); super.onDestroy();
+              }
+            }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: doroga-domoy, path: build/outputs/apk/debug/*.apk}
