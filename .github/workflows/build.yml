@@ -34,14 +34,15 @@ jobs:
           android {
             namespace 'ua.smena'
             compileSdk 34
-            defaultConfig { applicationId 'ua.smena'; minSdk 26; targetSdk 33; versionCode 3; versionName '3.0' }
+            defaultConfig { applicationId 'ua.smena'; minSdk 26; targetSdk 33; versionCode 4; versionName '4.0' }
             signingConfigs { debug { storeFile file('key.jks'); storePassword 'android'; keyAlias 'androiddebugkey'; keyPassword 'android' } }
           }
           EOF
           cat > src/main/res/drawable/icon.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="24" android:viewportHeight="24">
-            <path android:fillColor="#141B2D" android:pathData="M0,0h24v24h-24z"/>
-            <path android:fillColor="#FFC31F" android:pathData="M12,5L4,12h3v7h4v-4h2v4h4v-7h3z"/>
+            <path android:fillColor="#3D2FB8" android:pathData="M0,0h24v24h-24z"/>
+            <path android:fillColor="#FFD35C" android:pathData="M8,5h8v5a4,4 0,0 1,-8 0zM11,13.5h2v3h-2zM8.5,16.5h7v2h-7z"/>
+            <path android:strokeColor="#FFD35C" android:strokeWidth="1.2" android:pathData="M8,6.5H5.5C5.5,10 7,11 9,11M16,6.5h2.500C18.5,10 17,11 15,11"/>
           </vector>
           EOF
           cat > src/main/AndroidManifest.xml <<'EOF'
@@ -49,7 +50,7 @@ jobs:
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-            <application android:label="Дорога домой" android:icon="@drawable/icon">
+            <application android:label="Цель" android:icon="@drawable/icon">
               <activity android:name=".Main" android:exported="true" android:theme="@android:style/Theme.Material.NoActionBar">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -62,7 +63,6 @@ jobs:
           EOF
           cat > src/main/java/ua/smena/Main.java <<'EOF'
           package ua.smena;
-          import android.animation.ValueAnimator;
           import android.app.*;
           import android.content.*;
           import android.graphics.*;
@@ -78,126 +78,153 @@ jobs:
 
           class Data {
             final SharedPreferences p;
-            Data(Context c) {
-              p = c.getSharedPreferences("s", 0);
-              if (!p.contains("log")) {
-                float n = p.getLong("day", 0) == today() ? p.getFloat("net", 0) : 0;
-                float t = p.getFloat("total", n);
-                String s = "";
-                if (t - n != 0) s += (today() - 1) + ";O;0;" + (t - n) + "\n";
-                if (n != 0) s += today() + ";O;0;" + n + "\n";
-                write(s);
-              }
-            }
+            Data(Context c) { p = c.getSharedPreferences("s", 0); }
             static long today() { long t = System.currentTimeMillis(); return (t + TimeZone.getDefault().getOffset(t) - 14400000L) / 86400000L; }
-            String log() { return p.getString("log", ""); }
-            void write(String s) { p.edit().putString("log", s).apply(); }
-            int goal() { return p.getInt("goal", 1000); }
-            int total() { return p.getInt("tgoal", 30000); }
-            int cut() { return p.getInt("cut", 23); }
+            int num(String k, int def) { try { return p.getInt(k, def); } catch (Exception e) { p.edit().remove(k).apply(); return def; } }
+            String str(String k) { try { return p.getString(k, ""); } catch (Exception e) { p.edit().remove(k).apply(); return ""; } }
+            void put(String k, int v) { p.edit().putInt(k, v).apply(); }
+            int goal() { return Math.max(1, num("goal", 1000)); }
+            int cut() { return Math.max(0, Math.min(90, num("cut", 23))); }
+            List<String> lines() {
+              List<String> r = new ArrayList<>();
+              for (String line : str("log").split("\n")) {
+                try { String[] a = line.split(";"); Long.parseLong(a[0]); Float.parseFloat(a[2]); Float.parseFloat(a[3]); r.add(line); }
+                catch (Exception e) { }
+              }
+              return r;
+            }
+            void write(List<String> l) { p.edit().putString("log", l.isEmpty() ? "" : String.join("\n", l) + "\n").apply(); }
             float sum(long day, String type, int col) {
               float r = 0;
-              for (String line : log().split("\n")) {
+              for (String line : lines()) {
                 String[] a = line.split(";");
-                if (a.length == 4 && (day < 0 || Long.parseLong(a[0]) == day) && (type == null || a[1].equals(type)))
-                  r += Float.parseFloat(a[col]);
+                if ((day < 0 || Long.parseLong(a[0]) == day) && (type == null || a[1].equals(type))) r += Float.parseFloat(a[col]);
               }
               return r;
             }
             void add(String type, int raw) {
               float net = type.equals("E") ? -raw : type.equals("T") ? raw : raw * (100 - cut()) / 100f;
-              write(log() + today() + ";" + type + ";" + raw + ";" + net + "\n");
+              List<String> l = lines(); l.add(today() + ";" + type + ";" + raw + ";" + net); write(l);
             }
             void undo() {
-              String s = "\n" + log();
-              int i = s.lastIndexOf("\n" + today() + ";");
-              if (i < 0) return;
-              write((s.substring(0, i) + s.substring(s.indexOf('\n', i + 1))).substring(1));
+              List<String> l = lines();
+              for (int i = l.size() - 1; i >= 0; i--) if (l.get(i).startsWith(today() + ";")) { l.remove(i); break; }
+              write(l);
             }
-            void clearDay() {
-              String r = "";
-              for (String line : log().split("\n"))
-                if (!line.isEmpty() && !line.startsWith(today() + ";")) r += line + "\n";
-              write(r);
+            void clearDay() { List<String> l = lines(); l.removeIf(x -> x.startsWith(today() + ";")); write(l); }
+            void watchCrashes() {
+              Thread.UncaughtExceptionHandler old = Thread.getDefaultUncaughtExceptionHandler();
+              if (old instanceof Saver) return;
+              Thread.setDefaultUncaughtExceptionHandler(new Saver(p, old));
+            }
+          }
+
+          class Saver implements Thread.UncaughtExceptionHandler {
+            final SharedPreferences p; final Thread.UncaughtExceptionHandler old;
+            Saver(SharedPreferences p, Thread.UncaughtExceptionHandler old) { this.p = p; this.old = old; }
+            public void uncaughtException(Thread t, Throwable e) {
+              String s = android.util.Log.getStackTraceString(e);
+              p.edit().putString("err", s.substring(0, Math.min(600, s.length()))).commit();
+              if (old != null) old.uncaughtException(t, e);
             }
           }
 
           class Ui {
             static int dp(Context c, int v) { return (int) (v * c.getResources().getDisplayMetrics().density); }
-            static TextView text(Context c, int size, int color) {
-              TextView t = new TextView(c); t.setTextSize(size); t.setTextColor(color); t.setTypeface(Typeface.DEFAULT_BOLD); return t;
+            static TextView text(Context c, String s, int size, int color) {
+              TextView t = new TextView(c); t.setText(s); t.setTextSize(size); t.setTextColor(color); t.setTypeface(Typeface.DEFAULT_BOLD); return t;
             }
-            static GradientDrawable shape(Context c, int color) {
-              GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(c, 12)); return d;
+            static GradientDrawable shape(Context c, int a, int b) {
+              GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{a, b}); d.setCornerRadius(dp(c, 18)); return d;
             }
             static LinearLayout col(Context c) { LinearLayout l = new LinearLayout(c); l.setOrientation(LinearLayout.VERTICAL); return l; }
           }
 
-          class Road extends View {
-            float value = 0; int max = 1000; final String icon, finish;
-            Road(Context c, String icon, String finish) { super(c); this.icon = icon; this.finish = finish; }
-            void to(float v, int m) {
-              max = m;
-              ValueAnimator a = ValueAnimator.ofFloat(value, v); a.setDuration(700);
-              a.addUpdateListener(x -> { value = (Float) x.getAnimatedValue(); invalidate(); });
-              a.start();
-            }
+          class Bar extends View {
+            float part = 0;
+            Bar(Context c) { super(c); }
+            void set(float v) { part = Math.max(0, Math.min(1, v)); invalidate(); }
             protected void onDraw(Canvas c) {
               Paint q = new Paint(Paint.ANTI_ALIAS_FLAG);
-              int r = Ui.dp(getContext(), 8);
-              float h = getHeight(), end = getWidth() - r * 3.5f, x = Math.max(0, Math.min(1, value / max)) * end;
-              q.setColor(0xFF3A4560); c.drawRoundRect(0, h / 2 - r, end, h / 2 + r, r, r, q);
-              if (x > 0) {
-                q.setShader(new LinearGradient(0, 0, end, 0, new int[]{0xFFFF5A36, 0xFFFFC31F, 0xFF35D07F}, null, Shader.TileMode.CLAMP));
-                c.drawRoundRect(0, h / 2 - r, x, h / 2 + r, r, r, q); q.setShader(null);
-              }
-              int step = max <= 2000 ? 250 : max / 5;
-              for (int m = step; m < max; m += step) {
-                q.setColor(value >= m ? Color.WHITE : 0xFF8590AA); c.drawCircle(end * m / max, h / 2, r / 3f, q);
-              }
-              q.setColor(Color.WHITE); q.setTextSize(r * 2.5f);
-              c.drawText(finish, end + r / 3f, h / 2 + r, q);
-              float s = Math.max(0, x - r * 2.5f);
-              c.save(); if (icon.equals("🛵")) c.scale(-1, 1, s + r * 1.6f, 0);
-              c.drawText(icon, s, h / 2 + r * 0.8f, q); c.restore();
+              float h = getHeight(), end = getWidth() - h, x = end * part, r = h / 4;
+              q.setColor(0x40FFFFFF); c.drawRoundRect(0, r, end, h - r, r, r, q);
+              q.setShader(new LinearGradient(0, 0, Math.max(1, end), 0, 0xFFFFD35C, 0xFF35D07F, Shader.TileMode.CLAMP));
+              c.drawRoundRect(0, r, x, h - r, r, r, q); q.setShader(null);
+              q.setColor(Color.WHITE); q.setTextSize(h * 0.75f);
+              c.drawText("🏆", end + 2, h * 0.78f, q);
+              c.drawText("🛵", Math.max(0, x - h), h * 0.75f, q);
             }
           }
 
-          public class Main extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
-            Data d; TextView head, all; Road dayRoad, allRoad; LinearLayout days, root; long open = -1;
+          public class Main extends Activity {
+            Data d; LinearLayout root; long open = -1;
+            SharedPreferences.OnSharedPreferenceChangeListener watch = (s, k) -> show();
 
             protected void onCreate(Bundle b) {
               super.onCreate(b);
-              d = new Data(this);
-              ScrollView sv = new ScrollView(this); sv.setBackgroundColor(0xFF10162A);
-              root = Ui.col(this); root.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
-              sv.addView(root);
-              head = label(28, Color.WHITE); dayRoad = road("🛵", "🏠");
-              button("Змінити ціль дня", 0xFF33406A, () -> ask("goal"));
-              all = label(20, 0xFFFFC31F); allRoad = road("💰", "🏆");
-              button("Ціль накопичення", 0xFF33406A, () -> ask("tgoal"));
-              button("Увімкнути плаваюче віконце", 0xFF1F9D61, () -> start());
-              label(18, Color.WHITE).setText("Дні (натисни для деталей)");
-              days = Ui.col(this); root.addView(days);
-              button("Стерти все", 0xFF7A2E2E, () -> new AlertDialog.Builder(this).setMessage("Стерти всю історію?")
-                .setPositiveButton("Стерти", (x, w) -> d.write("")).setNegativeButton("Ні", null).show());
-              setContentView(sv);
+              d = new Data(this); d.watchCrashes();
+              ScrollView sv = new ScrollView(this); sv.setBackgroundColor(0xFF0B0F1C);
+              root = Ui.col(this); int m = Ui.dp(this, 16); root.setPadding(m, m, m, m);
+              sv.addView(root); setContentView(sv);
             }
-            TextView label(int size, int color) { TextView t = Ui.text(this, size, color); root.addView(t); return t; }
-            Road road(String icon, String finish) {
-              Road r = new Road(this, icon, finish); root.addView(r, new LinearLayout.LayoutParams(-1, Ui.dp(this, 40))); return r;
+            protected void onResume() { super.onResume(); d.p.registerOnSharedPreferenceChangeListener(watch); show(); }
+            protected void onPause() { d.p.unregisterOnSharedPreferenceChangeListener(watch); super.onPause(); }
+
+            LinearLayout card(int a, int b) {
+              LinearLayout l = Ui.col(this); int m = Ui.dp(this, 16); l.setPadding(m, m, m, m); l.setBackground(Ui.shape(this, a, b));
+              LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(-1, -2); q.setMargins(0, 0, 0, Ui.dp(this, 12));
+              root.addView(l, q); return l;
             }
-            void button(String s, int color, Runnable a) {
-              TextView t = Ui.text(this, 16, Color.WHITE); t.setText(s); t.setGravity(Gravity.CENTER);
-              t.setBackground(Ui.shape(this, color)); t.setOnClickListener(v -> a.run());
-              LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(-1, Ui.dp(this, 44)); q.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 10));
-              root.addView(t, q);
+            TextView line(LinearLayout l, String s, int size, int color) { TextView t = Ui.text(this, s, size, color); l.addView(t); return t; }
+            void button(LinearLayout l, String s, int color, Runnable a) {
+              TextView t = Ui.text(this, s, 16, Color.WHITE); t.setGravity(Gravity.CENTER); t.setBackground(Ui.shape(this, color, color));
+              t.setOnClickListener(v -> a.run());
+              LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(-1, Ui.dp(this, 48)); q.setMargins(0, Ui.dp(this, 8), 0, 0);
+              l.addView(t, q);
+            }
+            void goalCard(String name, float now, int goal, String key, int a, int b) {
+              LinearLayout c = card(a, b);
+              line(c, name, 14, 0xCCFFFFFF);
+              line(c, Math.round(now) + " ₴", 40, Color.WHITE);
+              line(c, "з " + goal + " ₴  •  " + Math.max(0, Math.round(now * 100 / goal)) + "%", 14, 0xCCFFFFFF);
+              Bar bar = new Bar(this); c.addView(bar, new LinearLayout.LayoutParams(-1, Ui.dp(this, 36))); bar.set(now / goal);
+              button(c, "Змінити ціль", 0x33FFFFFF, () -> ask(key));
+            }
+            void show() {
+              root.removeAllViews();
+              line(root, "🏆 Цель", 28, 0xFFFFD35C).setPadding(0, 0, 0, Ui.dp(this, 12));
+              String err = d.str("err");
+              if (!err.isEmpty()) {
+                LinearLayout c = card(0xFF5A1F1F, 0xFF3A1414);
+                line(c, "Минулого разу була помилка. Зроби скрін:\n" + err, 11, Color.WHITE);
+                button(c, "Сховати", 0x33FFFFFF, () -> d.p.edit().remove("err").apply());
+              }
+              goalCard("СЬОГОДНІ", d.sum(Data.today(), null, 3), d.goal(), "goal", 0xFF3D5AFE, 0xFF7B2FF7);
+              goalCard("НАКОПИЧЕНО", d.sum(-1, null, 3), Math.max(1, d.num("tgoal", 30000)), "tgoal", 0xFF0F8F6B, 0xFF0B5566);
+              button(root, "▶  Плаваюче віконце", 0xFF1F9D61, () -> start());
+              line(root, "Історія", 20, Color.WHITE).setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 8));
+              TreeSet<Long> days = new TreeSet<>(Collections.reverseOrder());
+              for (String s : d.lines()) days.add(Long.parseLong(s.split(";")[0]));
+              SimpleDateFormat f = new SimpleDateFormat("dd.MM, EEEE", new Locale("uk")); f.setTimeZone(TimeZone.getTimeZone("UTC"));
+              for (long day : days) {
+                LinearLayout c = card(0xFF1A2238, 0xFF151B2E);
+                line(c, f.format(new Date(day * 86400000L)) + "     " + Math.round(d.sum(day, null, 3)) + " ₴", 16, Color.WHITE);
+                if (open == day) {
+                  String[] types = {"G", "B", "T", "E", "O"}, names = {"Glovo", "Bolt", "Чайові", "Витрати", "Перенесено"};
+                  for (int i = 0; i < 5; i++) {
+                    int v = Math.round(d.sum(day, types[i], 3));
+                    if (v != 0) line(c, names[i] + ": " + v + " ₴", 15, 0xFFB8C2DA);
+                  }
+                }
+                c.setOnClickListener(v -> { open = open == day ? -1 : day; show(); });
+              }
+              button(root, "Стерти всю історію", 0xFF7A2E2E, () -> new AlertDialog.Builder(this).setMessage("Стерти всю історію?")
+                .setPositiveButton("Стерти", (x, w) -> d.write(new ArrayList<>())).setNegativeButton("Ні", null).show());
             }
             void ask(String key) {
               EditText e = new EditText(this); e.setInputType(InputType.TYPE_CLASS_NUMBER);
               new AlertDialog.Builder(this).setTitle("Нова ціль, ₴").setView(e).setPositiveButton("Зберегти", (x, w) -> {
-                String s = e.getText().toString();
-                if (!s.isEmpty() && s.length() < 8 && Integer.parseInt(s) > 0) d.p.edit().putInt(key, Integer.parseInt(s)).apply();
+                try { int v = Integer.parseInt(e.getText().toString()); if (v > 0) d.put(key, v); } catch (Exception ex) { }
               }).show();
             }
             void start() {
@@ -209,94 +236,35 @@ jobs:
               startForegroundService(new Intent(this, Overlay.class));
               moveTaskToBack(true);
             }
-            protected void onResume() { super.onResume(); d.p.registerOnSharedPreferenceChangeListener(this); show(); }
-            protected void onPause() { d.p.unregisterOnSharedPreferenceChangeListener(this); super.onPause(); }
-            public void onSharedPreferenceChanged(SharedPreferences s, String k) { show(); }
-
-            void show() {
-              float now = d.sum(Data.today(), null, 3), total = d.sum(-1, null, 3);
-              head.setText("Сьогодні: " + Math.round(now) + " / " + d.goal() + " ₴");
-              dayRoad.to(now, d.goal());
-              all.setText("За всі дні: " + Math.round(total) + " / " + d.total() + " ₴");
-              allRoad.to(total, d.total());
-              TreeSet<Long> set = new TreeSet<>(Collections.reverseOrder());
-              for (String line : d.log().split("\n")) if (!line.isEmpty()) set.add(Long.parseLong(line.split(";")[0]));
-              SimpleDateFormat f = new SimpleDateFormat("dd.MM, EEEE", new Locale("uk"));
-              f.setTimeZone(TimeZone.getTimeZone("UTC"));
-              days.removeAllViews();
-              for (long day : set) {
-                String s = f.format(new Date(day * 86400000L)) + ":  " + Math.round(d.sum(day, null, 3)) + " ₴";
-                if (open == day) s += part(day, "G", "Glovo") + part(day, "B", "Bolt") + part(day, "T", "Чайові")
-                  + part(day, "E", "Витрати") + part(day, "O", "Перенесено");
-                TextView t = Ui.text(this, 16, Color.WHITE); t.setText(s);
-                t.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-                t.setBackground(Ui.shape(this, 0xFF222C48));
-                t.setOnClickListener(v -> { open = open == day ? -1 : day; show(); });
-                LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(-1, -2); q.setMargins(0, Ui.dp(this, 4), 0, 0);
-                days.addView(t, q);
-              }
-            }
-            String part(long day, String type, String name) {
-              float raw = d.sum(day, type, 2), net = d.sum(day, type, 3);
-              if (net == 0 && raw == 0) return "";
-              boolean order = type.equals("G") || type.equals("B");
-              return "\n" + name + ": " + (order ? Math.round(raw) + " ₴, чистими " : "") + Math.round(net) + " ₴";
-            }
 
             public static class Overlay extends Service {
               WindowManager wm; WindowManager.LayoutParams lp; LinearLayout box, panel;
-              TextView title, say, field; Road road; Data d;
-              String in = "", armed = "", prev = ""; int oldY = 200;
-              final SharedPreferences.OnSharedPreferenceChangeListener watch = (s, k) -> refresh();
+              TextView title, field; Bar bar; Data d; String in = ""; boolean added = false; int oldY = 200;
+              SharedPreferences.OnSharedPreferenceChangeListener watch = (s, k) -> refresh();
 
               public IBinder onBind(Intent i) { return null; }
+              public int onStartCommand(Intent i, int flags, int id) { return START_NOT_STICKY; }
 
               public void onCreate() {
                 super.onCreate();
+                d = new Data(this); d.watchCrashes();
                 getSystemService(NotificationManager.class).createNotificationChannel(
                   new NotificationChannel("a", "Зміна", NotificationManager.IMPORTANCE_LOW));
-                startForeground(1, new Notification.Builder(this, "a").setContentTitle("Зміна триває")
+                startForeground(1, new Notification.Builder(this, "a").setContentTitle("Цель: зміна триває")
                   .setSmallIcon(android.R.drawable.ic_menu_compass).build());
-                d = new Data(this);
+                if (!Settings.canDrawOverlays(this)) { stopSelf(); return; }
                 wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                box = Ui.col(this); box.setBackground(Ui.shape(this, 0xB3141B2D)); box.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 6));
+                box = Ui.col(this); box.setBackground(Ui.shape(this, 0xD01A2250, 0xD0101528)); box.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 6));
                 LinearLayout head = Ui.col(this); box.addView(head);
-                title = Ui.text(this, 18, Color.WHITE); title.setSingleLine(true); head.addView(title);
-                road = new Road(this, "🛵", "🏠"); head.addView(road, new LinearLayout.LayoutParams(-1, Ui.dp(this, 28)));
-                say = Ui.text(this, 12, 0xFFFFC31F); say.setSingleLine(true); head.addView(say);
+                title = Ui.text(this, "", 18, Color.WHITE); head.addView(title);
+                bar = new Bar(this); head.addView(bar, new LinearLayout.LayoutParams(-1, Ui.dp(this, 28)));
                 panel = Ui.col(this); panel.setVisibility(View.GONE); box.addView(panel);
-                field = Ui.text(this, 22, Color.WHITE); field.setGravity(Gravity.CENTER); field.setBackground(Ui.shape(this, 0xCC2A3450));
-                panel.addView(field, new LinearLayout.LayoutParams(-1, Ui.dp(this, 40)));
-                LinearLayout r;
-                for (String line : new String[]{"123", "456", "789"}) {
-                  r = row();
-                  for (char ch : line.toCharArray()) add(r, "" + ch, 0xCC252E48, 36, () -> digit("" + ch));
-                }
-                r = row();
-                add(r, "C", 0xCC4A3550, 36, () -> in = "");
-                add(r, "0", 0xCC252E48, 36, () -> digit("0"));
-                add(r, "⌫", 0xCC4A3550, 36, () -> { if (!in.isEmpty()) in = in.substring(0, in.length() - 1); });
-                r = row();
-                add(r, "+ Glovo", 0xDDC98A00, 42, () -> put("G"));
-                add(r, "+ Bolt", 0xDD1F9D61, 42, () -> put("B"));
-                r = row();
-                add(r, "+ Чайові", 0xDD2F6FD6, 38, () -> put("T"));
-                add(r, "− Витрата", 0xDDB5443B, 38, () -> put("E"));
-                r = row();
-                add(r, "↶ Відмінити", 0xCC5A647F, 34, () -> d.undo());
-                add(r, "Обнулити день", 0xCC7A2E2E, 34, () -> { if (prev.equals("day")) d.clearDay(); else armed = "day"; });
-                r = row();
-                add(r, "Ціль = сума", 0xCC33406A, 34, () -> {
-                  if (num() > 0) { d.p.edit().putInt("goal", num()).apply(); in = ""; } else armed = "goal";
-                });
-                add(r, "% −", 0xCC33406A, 34, () -> cut(-1));
-                add(r, "% +", 0xCC33406A, 34, () -> cut(1));
-                r = row();
-                add(r, "Історія", 0xCC33406A, 34, () -> {
-                  toggle(); startActivity(new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                });
-                add(r, "Згорнути", 0xCC33406A, 34, () -> toggle());
-                add(r, "Закрити", 0xCC33406A, 34, () -> stopSelf());
+                field = Ui.text(this, "", 22, Color.WHITE); field.setGravity(Gravity.CENTER); panel.addView(field);
+                row(new String[]{"1", "2", "3"}, 0xCC2A3458); row(new String[]{"4", "5", "6"}, 0xCC2A3458);
+                row(new String[]{"7", "8", "9"}, 0xCC2A3458); row(new String[]{"C", "0", "⌫"}, 0xCC3A3458);
+                row(new String[]{"+ Glovo", "+ Bolt"}, 0xEEC98A00); row(new String[]{"+ Чайові", "− Витрата"}, 0xEE2F6FD6);
+                row(new String[]{"↶ Відмінити", "Обнулити день"}, 0xCC8A3A3A); row(new String[]{"Ціль = сума", "% −", "% +"}, 0xCC33406A);
+                row(new String[]{"Історія", "Згорнути", "Закрити"}, 0xCC33406A);
                 lp = new WindowManager.LayoutParams(Ui.dp(this, 190), -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                   WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
                 lp.gravity = Gravity.TOP | Gravity.LEFT; lp.x = 20; lp.y = oldY;
@@ -306,48 +274,60 @@ jobs:
                     if (e.getAction() == MotionEvent.ACTION_DOWN) { x = e.getRawX(); y = e.getRawY(); sx = lp.x; sy = lp.y; moved = false; }
                     float dx = e.getRawX() - x, dy = e.getRawY() - y;
                     if (Math.abs(dx) + Math.abs(dy) > 20) moved = true;
-                    if (moved) { lp.x = sx + (int) dx; lp.y = sy + (int) dy; wm.updateViewLayout(box, lp); }
+                    if (moved && added) { lp.x = sx + (int) dx; lp.y = sy + (int) dy; wm.updateViewLayout(box, lp); }
                     if (e.getAction() == MotionEvent.ACTION_UP && !moved) toggle();
                     return true;
                   }
                 });
-                wm.addView(box, lp);
+                try { wm.addView(box, lp); added = true; } catch (Exception e) { stopSelf(); return; }
                 d.p.registerOnSharedPreferenceChangeListener(watch);
                 refresh();
               }
+              void row(String[] labels, int color) {
+                LinearLayout r = new LinearLayout(this); panel.addView(r);
+                for (String s : labels) {
+                  TextView t = Ui.text(this, s, 13, Color.WHITE); t.setGravity(Gravity.CENTER); t.setBackground(Ui.shape(this, color, color));
+                  t.setOnClickListener(v -> { press(s); refresh(); });
+                  LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(0, Ui.dp(this, 36), 1); q.setMargins(2, 2, 2, 2); r.addView(t, q);
+                }
+              }
+              int num() { return in.isEmpty() ? 0 : Integer.parseInt(in); }
+              void money(String type) { if (num() > 0) { d.add(type, num()); in = ""; toggle(); } }
+              void press(String s) {
+                if (s.matches("[0-9]")) { if (in.length() < 6) in += s; }
+                else if (s.equals("C")) in = "";
+                else if (s.equals("⌫")) { if (!in.isEmpty()) in = in.substring(0, in.length() - 1); }
+                else if (s.equals("+ Glovo")) money("G");
+                else if (s.equals("+ Bolt")) money("B");
+                else if (s.equals("+ Чайові")) money("T");
+                else if (s.equals("− Витрата")) money("E");
+                else if (s.startsWith("↶")) d.undo();
+                else if (s.equals("Обнулити день")) { if (in.equals("0")) { d.clearDay(); in = ""; } else { in = "0"; Toast.makeText(this, "Натисни ще раз", Toast.LENGTH_SHORT).show(); } }
+                else if (s.startsWith("Ціль")) { if (num() > 0) { d.put("goal", num()); in = ""; } else Toast.makeText(this, "Спочатку набери суму", Toast.LENGTH_SHORT).show(); }
+                else if (s.equals("% −")) d.put("cut", d.cut() - 1);
+                else if (s.equals("% +")) d.put("cut", d.cut() + 1);
+                else if (s.equals("Згорнути")) toggle();
+                else if (s.equals("Закрити")) stopSelf();
+                else if (s.equals("Історія")) { toggle(); startActivity(new Intent(this, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+              }
               void toggle() {
+                if (!added) return;
                 boolean show = panel.getVisibility() == View.GONE;
                 panel.setVisibility(show ? View.VISIBLE : View.GONE);
                 if (show) { oldY = lp.y; lp.y = 0; } else lp.y = oldY;
-                lp.width = Ui.dp(this, show ? 260 : 190); armed = "";
+                lp.width = Ui.dp(this, show ? 260 : 190);
                 wm.updateViewLayout(box, lp); refresh();
               }
-              int num() { return in.isEmpty() ? 0 : Integer.parseInt(in); }
-              void digit(String s) { if (in.length() < 5) in += s; }
-              void cut(int x) { d.p.edit().putInt("cut", Math.max(0, Math.min(90, d.cut() + x))).apply(); }
-              void put(String type) { if (num() == 0) return; d.add(type, num()); in = ""; toggle(); }
               void refresh() {
                 float now = d.sum(Data.today(), null, 3);
-                int n = Math.round(now), g = d.goal();
-                title.setText("⭐" + Math.max(0, n / 250) + "  " + n + " / " + g + " ₴");
-                road.to(now, g);
-                say.setText(n >= g ? "🏆 План є! Можна додому" : n >= g * 3 / 4 ? "🏁 Фінішна пряма!"
-                  : n >= g / 2 ? "💪 Половина позаду!" : n > 0 ? "🚀 Розігнався!" : "Поїхали!");
-                field.setText(armed.equals("day") ? "Натисни ще раз ⚠" : armed.equals("goal") ? "Набери ціль"
-                  : in.isEmpty() ? "Сума (" + d.cut() + "%)" : in + " ₴");
-              }
-              LinearLayout row() { LinearLayout l = new LinearLayout(this); panel.addView(l); return l; }
-              void add(LinearLayout r, String s, int color, int h, Runnable a) {
-                TextView b = Ui.text(this, 13, Color.WHITE); b.setText(s); b.setGravity(Gravity.CENTER); b.setBackground(Ui.shape(this, color));
-                b.setOnClickListener(v -> {
-                  v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                  prev = armed; armed = ""; a.run(); refresh();
-                });
-                LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(0, Ui.dp(this, h), 1); q.setMargins(2, 2, 2, 2);
-                r.addView(b, q);
+                title.setText("🏆 " + Math.round(now) + " / " + d.goal() + " ₴");
+                bar.set(now / d.goal());
+                field.setText(in.isEmpty() ? "Сума (" + d.cut() + "%)" : in + " ₴");
               }
               public void onDestroy() {
-                d.p.unregisterOnSharedPreferenceChangeListener(watch); wm.removeView(box); super.onDestroy();
+                d.p.unregisterOnSharedPreferenceChangeListener(watch);
+                if (added) { added = false; wm.removeView(box); }
+                super.onDestroy();
               }
             }
           }
