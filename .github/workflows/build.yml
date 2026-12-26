@@ -332,6 +332,6 @@ jobs:
             }
           }
           EOF
-      - run: cp .github/workflows/Tabs.jav && sed -i 's/root.removeAllViews();/root.removeAllViews(); if (Tabs.draw(this)) return;/' src/main/java/ua/smena/Main.java && gradle assembleDebug --no-daemon
+      - run: cp .github/workflows/Tabs.java src/main/java/ua/smena/ && sed -i 's/root.removeAllViews();/root.removeAllViews(); if (Tabs.draw(this)) return;/' src/main/java/ua/smena/Main.java && gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with: {name: doroga-domoy, path: build/outputs/apk/debug/*.apk}
